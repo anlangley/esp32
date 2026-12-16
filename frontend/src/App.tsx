@@ -13,19 +13,39 @@ import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import type { CameraConfig, TelemetryData } from './types/control';
 
+const CAMERA_CONFIG_STORAGE_KEY = 'iot_car_camera_config_v1';
+
 const DEFAULT_CAMERA_CONFIG: CameraConfig = {
-  ip: typeof window !== 'undefined' ? window.location.hostname : '192.168.1.15',
+  ip: '192.168.1.15',
   port: '8080',
   path: '/video',
   type: 'mjpeg',
-  audioPath: '/audio.aac',
+  audioPath: '/audio.wav',
 };
+
+function loadInitialCameraConfig(): CameraConfig {
+  try {
+    const raw = typeof window !== 'undefined' ? localStorage.getItem(CAMERA_CONFIG_STORAGE_KEY) : null;
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed.ip === 'string' && parsed.ip.trim()) {
+        return {
+          ...DEFAULT_CAMERA_CONFIG,
+          ...parsed,
+          // Tự động chuyển mặc định cũ /audio.aac sang /audio.wav ổn định hơn trên Chrome/Edge
+          audioPath: parsed.audioPath || '/audio.wav',
+        };
+      }
+    }
+  } catch {}
+  return DEFAULT_CAMERA_CONFIG;
+}
 
 function CarDashboard() {
   const { activeVehicle } = useAuth();
 
   // ==================== APP-LEVEL STATE ====================
-  const [cameraConfig, setCameraConfig] = useState<CameraConfig>(DEFAULT_CAMERA_CONFIG);
+  const [cameraConfig, setCameraConfig] = useState<CameraConfig>(loadInitialCameraConfig);
   const [speedLimit, setSpeedLimit] = useState(80);
   const [isDemoMode, setIsDemoMode] = useState(() => activeVehicle?.vehicleCode === 'CAR-A1B2C3');
   const [isQrModalOpen, setIsQrModalOpen] = useState(false);
@@ -92,6 +112,9 @@ function CarDashboard() {
 
   const handleCameraConfigChange = useCallback((newConfig: CameraConfig) => {
     setCameraConfig(newConfig);
+    try {
+      localStorage.setItem(CAMERA_CONFIG_STORAGE_KEY, JSON.stringify(newConfig));
+    } catch {}
     addLog(`Cập nhật cấu hình camera: http://${newConfig.ip}:${newConfig.port}${newConfig.path}`, 'success');
   }, [addLog]);
 
@@ -107,6 +130,52 @@ function CarDashboard() {
     if (!isDemoMode || isOnline) return; // Never overwrite real ESP32 telemetry with demo data
     setTelemetry(prev => ({ ...prev, ...partial }));
   }, [isDemoMode, isOnline, setTelemetry]);
+
+  // Đồng bộ các lệnh bật/tắt chế độ từ AI Agent (Voice / Chat)
+  useEffect(() => {
+    const socket = socketRef.current;
+    if (!socket) return;
+
+    const handleModeChange = (data: { mode: string; enabled?: boolean; value?: number }) => {
+      const { mode, enabled = true, value } = data;
+      switch (mode) {
+        case 'follow':
+          toggleFollowMode(enabled);
+          break;
+        case 'demo':
+          setIsDemoMode(enabled);
+          addLog(`🎮 [AI Agent] Đã ${enabled ? 'BẬT' : 'TẮT'} chế độ Demo 2D.`, 'info');
+          break;
+        case 'fpv':
+          setIsFpvMode(enabled);
+          addLog(`🖥️ [AI Agent] Đã chuyển sang giao diện ${enabled ? 'FPV Cockpit' : 'Desktop'}.`, 'info');
+          break;
+        case 'speed_limit':
+          if (typeof value === 'number') {
+            setSpeedLimit(Math.min(100, Math.max(10, value)));
+            addLog(`⚡ [AI Agent] Đã đặt giới hạn tốc độ: ${value}%`, 'info');
+          }
+          break;
+        case 'audio':
+        case 'yolo':
+        case 'hud':
+        case 'rotation':
+          window.dispatchEvent(new CustomEvent('ai-car-mode', { detail: data }));
+          break;
+      }
+    };
+
+    const handleVisionConfigChange = (patch: Record<string, unknown>) => {
+      window.dispatchEvent(new CustomEvent('ai-vision-config', { detail: patch }));
+    };
+
+    socket.on('mode_change', handleModeChange);
+    socket.on('vision_config_change', handleVisionConfigChange);
+    return () => {
+      socket.off('mode_change', handleModeChange);
+      socket.off('vision_config_change', handleVisionConfigChange);
+    };
+  }, [socketRef, toggleFollowMode, addLog]);
 
   // ==================== RENDER ====================
 

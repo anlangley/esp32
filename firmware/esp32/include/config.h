@@ -46,7 +46,15 @@ const IPAddress SECONDARY_DNS(8, 8, 4, 4);
 // Công tắc tính năng cảm biến
 #define ENABLE_ULTRASONIC              true
 #define ENABLE_ULTRASONIC_AUTO_REVERSE true
-#define ENABLE_BATTERY_MONITOR         false
+#define ENABLE_BATTERY_MONITOR         true
+
+// Cấu hình Pin LiPo 2S (2 cell nối tiếp: Đầy 100% = 8.4V, Định danh = 7.4V, Cạn an toàn 0% = 6.4V)
+// Hệ số cầu phân áp module 0-25V: R1=30k, R2=7.5k -> hệ số nhân = (30 + 7.5) / 7.5 = 5.0
+// (Có thể tinh chỉnh BATTERY_CALIBRATION_FACTOR nếu đồng hồ VOM lệch nhẹ do sai số điện trở module)
+const float BATTERY_2S_MAX_VOLT        = 8.40f;
+const float BATTERY_2S_MIN_VOLT        = 6.40f;
+const float BATTERY_DIVIDER_RATIO      = 5.00f;
+const float BATTERY_CALIBRATION_FACTOR = 1.00f;
 
 // Cấu hình tự động lùi tránh vật cản (Ultrasonic Auto-Reverse Avoidance)
 const float ULTRASONIC_ALARM_DIST_CM      = 7.0f;    // Ngưỡng báo động lùi khẩn cấp (7cm)

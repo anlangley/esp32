@@ -170,7 +170,15 @@ static void taskNetworkAndTelemetry(void *pvParameters) {
       lastTelemetryTime = millis();
 
       float batVolt = readBatteryVoltage();
-      float batPct = constrain(((batVolt - 10.5f) / 2.1f) * 100.0f, 0.0f, 100.0f);
+      // Tính % dung lượng cho Pin LiPo 2S: 6.40V (0%) -> 8.40V (100%)
+      float batPct = 0.0f;
+      if (batVolt >= 1.0f) {
+        batPct = constrain(
+          ((batVolt - BATTERY_2S_MIN_VOLT) / (BATTERY_2S_MAX_VOLT - BATTERY_2S_MIN_VOLT)) * 100.0f,
+          0.0f,
+          100.0f
+        );
+      }
 
       // Tốc độ ước lượng từ PWM thực tế
       int leftPwm = abs(getCurrentLeftPwm());

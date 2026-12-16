@@ -138,6 +138,123 @@ const COMMAND_RULES = [
     extract: () => ({ duration_ms: 300 }),
     reply: 'Dạ Bố AN, con bấm còi đây ạ! 📢 Bíp bíp!',
   },
+  // ==================== BẬT / TẮT CÁC MODE XỬ LÝ ẢNH (COMPUTER VISION) ====================
+  {
+    name: 'setVisionMode',
+    pattern: /(?:toàn bộ|tất cả|hết|full)\s*(?:chế độ|mode|thuật toán)?\s*(?:xử lý ảnh|cv|thị giác|camera)/i,
+    extract: (text) => ({ preset: /(?:tắt|off|ngắt|hủy)/i.test(text) ? 'all_off' : 'all_on' }),
+    reply: (p) => p.preset === 'all_on'
+      ? 'Dạ Bố AN, con đã BẬT toàn bộ các thuật toán Xử lý ảnh (Gamma/CLAHE, Khử rung, Freespace, Optical Flow và Hợp nhất đa nguồn OR) rồi ạ! 👁️✨'
+      : 'Dạ Bố AN, con đã đưa các chế độ Xử lý ảnh về mặc định rồi ạ! 🔄',
+  },
+  {
+    name: 'setVisionMode',
+    pattern: /(?:\btiền xử lý\b|\bpreprocess\b|\bbù sáng\b|\bgamma\b|\bclahe\b|\btăng cường ảnh\b)/i,
+    extract: (text) => ({ ENABLE_PREPROCESS: !/(?:tắt|off|ngắt|hủy)/i.test(text) }),
+    reply: (p) => `Dạ Bố AN, con đã ${p.ENABLE_PREPROCESS ? 'BẬT' : 'TẮT'} chế độ Tiền xử lý thích nghi (Bù sáng Gamma & CLAHE) rồi ạ! ☀️`,
+  },
+  {
+    name: 'setVisionMode',
+    pattern: /(?:\bkhử rung\b|\bchống rung\b|\bổn định ảnh\b|\bstabilizer\b|\bstabilization\b)/i,
+    extract: (text) => ({ ENABLE_STABILIZER: !/(?:tắt|off|ngắt|hủy)/i.test(text) }),
+    reply: (p) => `Dạ Bố AN, con đã ${p.ENABLE_STABILIZER ? 'BẬT' : 'TẮT'} chế độ Ổn định & Khử rung ảnh (Lucas-Kanade RANSAC) rồi ạ! 📷`,
+  },
+  {
+    name: 'setVisionMode',
+    pattern: /(?:\blọc mờ\b|\blọc nhòe\b|\bblur filter\b|\bkhóa phanh khi mờ\b)/i,
+    extract: (text) => ({ ENABLE_BLUR_FILTER: !/(?:tắt|off|ngắt|hủy)/i.test(text) }),
+    reply: (p) => `Dạ Bố AN, con đã ${p.ENABLE_BLUR_FILTER ? 'BẬT' : 'TẮT'} bộ lọc khung hình mờ (Blur Filter) rồi ạ! 🔍`,
+  },
+  {
+    name: 'setVisionMode',
+    pattern: /(?:\bfreespace\b|\bsàn trống\b|\bphân đoạn sàn\b|\bphân đoạn mặt sàn\b|\bvật cản sàn\b)/i,
+    extract: (text) => ({ ENABLE_FREESPACE: !/(?:tắt|off|ngắt|hủy)/i.test(text) }),
+    reply: (p) => `Dạ Bố AN, con đã ${p.ENABLE_FREESPACE ? 'BẬT' : 'TẮT'} chế độ Phân đoạn mặt sàn (Freespace Histogram 2D) rồi ạ! 🟣`,
+  },
+  {
+    name: 'setVisionMode',
+    pattern: /(?:\bdòng quang học\b|\boptical flow\b|\bfarneback\b|\bchế độ flow\b|\bbật flow\b|\btắt flow\b)/i,
+    extract: (text) => ({ ENABLE_FLOW: !/(?:tắt|off|ngắt|hủy)/i.test(text) }),
+    reply: (p) => `Dạ Bố AN, con đã ${p.ENABLE_FLOW ? 'BẬT' : 'TẮT'} chế độ Dòng quang học (Optical Flow Farneback) rồi ạ! 🌊`,
+  },
+  {
+    name: 'setVisionMode',
+    pattern: /(?:\botsu\b|\badaptive\b|\bnhị phân hóa\b|\bphân ngưỡng\b)/i,
+    extract: (text) => {
+      if (/otsu/i.test(text)) return { LANE_THRESHOLD_MODE: 'otsu' };
+      if (/adaptive|thích nghi|cục bộ/i.test(text)) return { LANE_THRESHOLD_MODE: 'adaptive' };
+      return { LANE_THRESHOLD_MODE: 'auto' };
+    },
+    reply: (p) => `Dạ Bố AN, con đã chuyển chế độ Phân ngưỡng nhị phân sang "${p.LANE_THRESHOLD_MODE.toUpperCase()}" rồi ạ! 🎚️`,
+  },
+  {
+    name: 'setVisionMode',
+    pattern: /(?:\bhợp nhất\b|\bfusion\b|\bđa nguồn\b|\bbiểu quyết\b|\bchế độ or\b|\bchế độ vote\b|\bchỉ dùng yolo\b|\byolo only\b)/i,
+    extract: (text) => {
+      if (/vote|biểu quyết/i.test(text)) return { FUSION_MODE: 'vote' };
+      if (/chỉ dùng yolo|yolo only|tắt hợp nhất/i.test(text)) return { FUSION_MODE: 'yolo_only' };
+      return { FUSION_MODE: 'or', ENABLE_FREESPACE: true };
+    },
+    reply: (p) => `Dạ Bố AN, con đã chuyển chế độ Hợp nhất cảm biến (Sensor Fusion) sang "${p.FUSION_MODE.toUpperCase()}" rồi ạ! 🔗`,
+  },
+  // ==================== BẬT / TẮT CÁC CHẾ ĐỘ XE & GIAO DIỆN ====================
+  {
+    name: 'setCarMode',
+    pattern: /(?:\bbám theo\b|\bđi theo\b|\bfollow mode\b|\bchế độ follow\b|\bchế độ bám\b|\btheo đuôi\b)/i,
+    extract: (text) => ({ mode: 'follow', enabled: !/(?:tắt|off|ngắt|hủy|dừng)/i.test(text) }),
+    reply: (p) => `Dạ Bố AN, con đã ${p.enabled ? 'BẬT' : 'TẮT'} chế độ Bám theo vật thể (Follow Mode) rồi ạ! 🎯`,
+  },
+  {
+    name: 'setCarMode',
+    pattern: /(?:\bchế độ demo\b|\bgame demo\b|\bmô phỏng 2d\b|\bbật demo\b|\btắt demo\b|\bxe ảo\b)/i,
+    extract: (text) => ({ mode: 'demo', enabled: !/(?:tắt|off|ngắt|hủy|thoát)/i.test(text) }),
+    reply: (p) => `Dạ Bố AN, con đã ${p.enabled ? 'BẬT chế độ Demo mô phỏng 2D' : 'TẮT chế độ Demo để về Camera thật'} rồi ạ! 🎮`,
+  },
+  {
+    name: 'setCarMode',
+    pattern: /(?:\bchế độ fpv\b|\bbuồng lái fpv\b|\bbật fpv\b|\btắt fpv\b|\bthoát fpv\b|\bmàn hình fpv\b)/i,
+    extract: (text) => ({ mode: 'fpv', enabled: !/(?:tắt|off|ngắt|hủy|thoát)/i.test(text) }),
+    reply: (p) => `Dạ Bố AN, con đã ${p.enabled ? 'chuyển sang giao diện Buồng lái FPV' : 'quay về giao diện Desktop Dashboard'} rồi ạ! 🖥️`,
+  },
+  {
+    name: 'setCarMode',
+    pattern: /(?:\byolo\b|\bnhận diện vật thể\b|\bnhận diện ai\b|\bai vision\b)/i,
+    extract: (text) => ({ mode: 'yolo', enabled: !/(?:tắt|off|ngắt|hủy)/i.test(text) }),
+    reply: (p) => `Dạ Bố AN, con đã ${p.enabled ? 'BẬT' : 'TẮT'} nhận diện AI YOLOv8 rồi ạ! 🤖`,
+  },
+  {
+    name: 'setCarMode',
+    pattern: /(?:\bbảng hud\b|\bthông số cv\b|\bbảng thông số\b|\btelemetry hud\b|\bbật hud\b|\btắt hud\b|\bẩn hud\b)/i,
+    extract: (text) => ({ mode: 'hud', enabled: !/(?:tắt|off|ẩn|đóng)/i.test(text) }),
+    reply: (p) => `Dạ Bố AN, con đã ${p.enabled ? 'HIỂN THỊ' : 'ẨN'} bảng thông số CV Telemetry HUD rồi ạ! 📊`,
+  },
+  {
+    name: 'setCarMode',
+    pattern: /(?:\bloa camera\b|\bâm thanh camera\b|\bmic camera\b|\bbật loa\b|\btắt loa\b)/i,
+    extract: (text) => ({ mode: 'audio', enabled: !/(?:tắt|off|ngắt)/i.test(text) }),
+    reply: (p) => `Dạ Bố AN, con đã ${p.enabled ? 'BẬT' : 'TẮT'} âm thanh trực tiếp từ IP Camera rồi ạ! 🔊`,
+  },
+  {
+    name: 'setCarMode',
+    pattern: /(?:\bxoay camera\b|\bxoay hình\b|\blật camera\b|\bquay camera\b)/i,
+    extract: (text) => {
+      const degMatch = text.match(/(0|90|180|270)/);
+      return { mode: 'rotation', value: degMatch ? parseInt(degMatch[1], 10) : -1 };
+    },
+    reply: (p) => p.value >= 0
+      ? `Dạ Bố AN, con đã xoay Camera sang góc ${p.value}° rồi ạ! 🔄`
+      : 'Dạ Bố AN, con đã xoay góc Camera thêm 90° rồi ạ! 🔄',
+  },
+  {
+    name: 'setCarMode',
+    pattern: /(?:đặt tốc độ|chỉnh tốc độ|giới hạn tốc độ|tốc độ tối đa|set speed)\s*(\d+)?/i,
+    extract: (text) => {
+      const m = text.match(/(\d+)/);
+      const spd = m ? Math.min(100, Math.max(10, parseInt(m[1], 10))) : 100;
+      return { mode: 'speed_limit', value: spd };
+    },
+    reply: (p) => `Dạ Bố AN, con đã đặt giới hạn tốc độ xe ở mức ${p.value}% rồi ạ! ⚡`,
+  },
   {
     name: 'changeEmotion',
     pattern: /(?:\bbiểu cảm\b|\bđổi\b|\bmặt\b|\bcảm xúc\b|\bchuyển\b|\bthay đổi\b)/i,

@@ -103,6 +103,62 @@ export const CameraStream = ({
     }
   };
 
+  // Lắng nghe lệnh bật/tắt các chế độ Xử lý ảnh & Camera từ AI Agent (Voice / Text)
+  useEffect(() => {
+    const visionHost = typeof window !== 'undefined' ? `${window.location.hostname}:8000` : 'localhost:8000';
+
+    const onAiVisionConfig = (e: Event) => {
+      const patch = (e as CustomEvent<Record<string, any>>).detail;
+      if (!patch) return;
+      // Tự động bật kết nối YOLO Vision nếu người dùng yêu cầu bật bất kỳ thuật toán CV nào
+      setIsVisionEnabled(true);
+      setCvFlags(prev => ({ ...prev, ...patch }));
+      fetch(`http://${visionHost}/api/config`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ config: patch }),
+      }).catch(() => {});
+      if (onLog) {
+        const summary = Object.entries(patch).map(([k, v]) => `${k}=${v}`).join(', ');
+        onLog(`👁️ [AI Agent] Đã cập nhật chế độ Xử lý ảnh: ${summary}`, 'success');
+      }
+    };
+
+    const onAiCarMode = (e: Event) => {
+      const detail = (e as CustomEvent<{ mode: string; enabled?: boolean; value?: number }>).detail;
+      if (!detail) return;
+      if (detail.mode === 'yolo') {
+        setIsVisionEnabled(Boolean(detail.enabled));
+      } else if (detail.mode === 'hud') {
+        setShowCvTelemetry(Boolean(detail.enabled));
+      } else if (detail.mode === 'audio') {
+        const wantOn = Boolean(detail.enabled);
+        const isOn = audioState === 'playing' || audioState === 'connecting';
+        if (wantOn !== isOn) toggleAudio();
+      } else if (detail.mode === 'rotation') {
+        setRotation(prev => {
+          const val = detail.value;
+          const next = (val !== undefined && [0, 90, 180, 270].includes(val)
+            ? val
+            : ((prev + 90) % 360)) as 0 | 90 | 180 | 270;
+          fetch(`http://${visionHost}/api/config`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ config: { ROTATION: next } }),
+          }).catch(() => {});
+          return next;
+        });
+      }
+    };
+
+    window.addEventListener('ai-vision-config', onAiVisionConfig);
+    window.addEventListener('ai-car-mode', onAiCarMode);
+    return () => {
+      window.removeEventListener('ai-vision-config', onAiVisionConfig);
+      window.removeEventListener('ai-car-mode', onAiCarMode);
+    };
+  }, [audioState, onLog, setIsVisionEnabled]);
+
   // ResizeObserver cập nhật kích thước container để scale bounding box
   useEffect(() => {
     if (!containerRef.current) return;
@@ -120,25 +176,53 @@ export const CameraStream = ({
     return () => observer.disconnect();
   }, []);
 
-  const toggleAudio = () => {
-    if (!audioRef.current) return;
+  const toggleAudio = async () => {
+    const audio = audioRef.current;
+    if (!audio) return;
 
     if (audioState === 'playing' || audioState === 'connecting') {
-      audioRef.current.pause();
-      audioRef.current.src = '';
+      audio.pause();
+      audio.removeAttribute('src');
+      audio.load();
       setAudioState('off');
-    } else {
-      setAudioState('connecting');
-      const liveAudioUrl = `http://${ip}:${port}${audioPath}?live=${Date.now()}`;
-      audioRef.current.src = liveAudioUrl;
-      audioRef.current.volume = audioVolume / 100;
-      audioRef.current.play().then(() => {
-        setAudioState('playing');
-      }).catch((err) => {
-        console.error('[AudioStream] Lỗi kết nối âm thanh IP Cam:', err);
-        setAudioState('error');
-      });
+      onLog?.('🔇 Đã tắt loa âm thanh IP Camera.', 'info');
+      return;
     }
+
+    setAudioState('connecting');
+    audio.volume = audioVolume / 100;
+    audio.muted = false;
+
+    // Thử lần lượt các định dạng âm thanh chuẩn của ứng dụng IP Webcam (Android):
+    // 1. Đường dẫn người dùng cấu hình -> 2. /audio.wav (PCM WAV phổ biến nhất) -> 3. /audio.opus -> 4. /audio.aac
+    const candidates = Array.from(
+      new Set([audioPath || '/audio.wav', '/audio.wav', '/audio.opus', '/audio.aac'])
+    );
+
+    for (const candidatePath of candidates) {
+      const liveAudioUrl = `http://${ip}:${port}${candidatePath}?live=${Date.now()}`;
+      try {
+        audio.pause();
+        audio.src = liveAudioUrl;
+        audio.load();
+        await audio.play();
+        setAudioState('playing');
+        if (candidatePath !== audioPath) {
+          setAudioPath(candidatePath);
+        }
+        onLog?.(`🔊 Đã kết nối âm thanh IP Camera (${candidatePath})`, 'success');
+        return;
+      } catch (err) {
+        console.warn(`[AudioStream] Không phát được ${candidatePath}, đang thử định dạng kế tiếp...`, err);
+      }
+    }
+
+    console.error('[AudioStream] Tất cả định dạng âm thanh (/audio.wav, /audio.opus, /audio.aac) đều thất bại.');
+    setAudioState('error');
+    onLog?.(
+      `❌ Không thể phát âm thanh từ http://${ip}:${port}${audioPath}. Hãy kiểm tra mục "Audio mode -> Enabled" trên app IP Webcam điện thoại!`,
+      'error'
+    );
   };
 
   const handleSyncAudio = (e: React.MouseEvent) => {
@@ -149,6 +233,7 @@ export const CameraStream = ({
     const liveAudioUrl = `http://${ip}:${port}${audioPath}?live=${Date.now()}`;
     audioRef.current.pause();
     audioRef.current.src = liveAudioUrl;
+    audioRef.current.load();
     audioRef.current.play().then(() => {
       setTimeout(() => setIsSyncing(false), 300);
     }).catch(() => {
@@ -854,7 +939,9 @@ export const CameraStream = ({
         </div>
       )}
 
-      <audio ref={audioRef} className="hidden" playsInline preload="none" crossOrigin="anonymous" />
+      {/* Không đặt crossOrigin="anonymous" vì app IP Webcam trên Android không trả header CORS cho /audio.wav;
+          nếu có crossOrigin="anonymous", trình duyệt sẽ chặn hoàn toàn luồng âm thanh */}
+      <audio ref={audioRef} className="hidden" playsInline preload="none" />
     </div>
   );
 };

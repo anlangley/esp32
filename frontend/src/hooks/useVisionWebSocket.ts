@@ -165,8 +165,14 @@ export function useVisionWebSocket(visionHost = 'localhost:8000') {
     return () => {
       if (reconnectTimeoutRef.current) {
         clearTimeout(reconnectTimeoutRef.current);
+        reconnectTimeoutRef.current = null;
       }
       if (wsRef.current) {
+        // Gỡ onclose TRƯỚC khi đóng: nếu không, onclose (closure cũ với isEnabled=true) sẽ
+        // hẹn giờ kết nối lại -> tắt YOLO / rời trang nhưng socket vẫn tự mở lại (rò rỉ kết nối)
+        wsRef.current.onclose = null;
+        wsRef.current.onerror = null;
+        wsRef.current.onmessage = null;
         wsRef.current.close();
         wsRef.current = null;
       }

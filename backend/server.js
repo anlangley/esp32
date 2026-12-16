@@ -77,7 +77,7 @@ app.post('/api/telemetry', (req, res) => {
   const telemetry = req.body;
   if (telemetry) {
     latestTelemetry = telemetry;
-    io.emit('telemetry_data', telemetry); // Broadcast to frontend
+    io.to('frontend').emit('telemetry_data', telemetry); // Broadcast to frontend
     res.status(200).json({ status: 'success' });
   } else {
     res.status(400).json({ error: 'No data' });
@@ -89,7 +89,16 @@ app.get('/api/command', (req, res) => {
 });
 
 // REST API: Python Vision Server kích hoạt phanh khẩn cấp tự động khi có vật cản
+// Chỉ chấp nhận gọi từ chính máy chủ (Python Vision chạy cùng máy) -> chặn máy lạ trong LAN phanh xe
+const isLocalRequest = (req) => {
+  const ip = req.socket?.remoteAddress || '';
+  return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+};
+
 app.post('/api/control/emergency-brake', (req, res) => {
+  if (!isLocalRequest(req)) {
+    return res.status(403).json({ error: 'Forbidden: chỉ Vision Server nội bộ được phép gọi' });
+  }
   const { reason } = req.body || {};
   console.warn(`🚨 [EMERGENCY BRAKE] Phanh khẩn cấp từ Python Vision: ${reason || 'Vật cản sát mũi xe'}`);
 
@@ -106,7 +115,7 @@ app.post('/api/control/emergency-brake', (req, res) => {
   }
 
   // Báo động trên giao diện buồng lái Frontend
-  io.emit('system_warning', `🚨 Phanh khẩn cấp tự động: ${reason || 'Phát hiện vật cản phía trước!'}`);
+  io.to('frontend').emit('system_warning', `🚨 Phanh khẩn cấp tự động: ${reason || 'Phát hiện vật cản phía trước!'}`);
 
   res.json({ status: 'emergency_stop_triggered', reason });
 });
@@ -149,7 +158,7 @@ aedes.on('publish', function (packet, client) {
       try {
         const telemetry = JSON.parse(packet.payload.toString());
         latestTelemetry = telemetry;
-        io.emit('telemetry_data', telemetry);
+        io.to('frontend').emit('telemetry_data', telemetry);
       } catch (err) {
         console.error('[MQTT] Lỗi parse JSON telemetry:', err.message);
       }
@@ -168,7 +177,7 @@ coapServer.on('request', function(req, res) {
     try {
       const telemetry = JSON.parse(req.payload.toString());
       latestTelemetry = telemetry;
-      io.emit('telemetry_data', telemetry);
+      io.to('frontend').emit('telemetry_data', telemetry);
       res.end('OK');
     } catch (e) {
       res.code = '4.00';
@@ -195,6 +204,9 @@ io.on('connection', (socket) => {
   // Handle Frontend Client Registration
   if (role === 'frontend') {
     frontendClients.add(socket.id);
+    // Room riêng cho giao diện web: telemetry / trạng thái chỉ broadcast tới web,
+    // không dội ngược xuống ESP32 (tiết kiệm băng thông + CPU parse JSON trên xe)
+    socket.join('frontend');
     
     // Immediately inform the new frontend of the current device status
     socket.emit('device_status', {
@@ -216,10 +228,18 @@ io.on('connection', (socket) => {
 
       // Nếu đang ở xe Demo (CAR-A1B2C3):
       // Đây chỉ là mô phỏng buồng lái ảo 2D, TUYỆT ĐỐI KHÔNG gửi xuống xe thật ESP32!
+      // (Không ghi vào latestCommand vì biến này được xe thật đọc qua HTTP /api/command và CoAP /command)
       if (targetVehicle === 'CAR-A1B2C3') {
-        latestCommand = command; // Lưu trạng thái nội bộ cho simulation
         return;
       }
+
+      // Chuẩn hóa & giới hạn giá trị lệnh trước khi chuyển xuống phần cứng
+      const toNum = (v, d) => (Number.isFinite(Number(v)) ? Number(v) : d);
+      const safeCommand = {
+        x: Math.max(-1, Math.min(1, toNum(command?.x, 0))),
+        y: Math.max(-1, Math.min(1, toNum(command?.y, 0))),
+        speedLimit: Math.max(0, Math.min(100, Math.round(toNum(command?.speedLimit, 80)))),
+      };
 
       // Nếu đang điều khiển xe thật:
       // Kiểm tra tài khoản có được liên kết mã xe này không (hoặc là admin)
@@ -232,14 +252,14 @@ io.on('connection', (socket) => {
         return;
       }
 
-      latestCommand = command; // Save for HTTP/CoAP polling
+      latestCommand = safeCommand; // Save for HTTP/CoAP polling
       
       // Send to MQTT Broker
-      aedes.publish({ topic: 'iotcar/command', payload: JSON.stringify(command) });
+      aedes.publish({ topic: 'iotcar/command', payload: JSON.stringify(safeCommand) });
 
       if (activeDeviceSocket) {
         // Forward command to the real connected car
-        activeDeviceSocket.emit('drive_command', command);
+        activeDeviceSocket.emit('drive_command', safeCommand);
       } else {
         const now = Date.now();
         // Throttle warning log to once per 10s maximum to prevent terminal log spam
@@ -281,14 +301,14 @@ io.on('connection', (socket) => {
       try {
         const result = await processVoiceCommand(userText, {
           deviceSocket: activeDeviceSocket,
-          ioSocket: io,
+          ioSocket: io.to('frontend'), // Chỉ đồng bộ UI web, xe đã nhận lệnh trực tiếp qua deviceSocket
           latestTelemetry,
           base64Image,
         });
         socket.emit('agent_response', result);
 
         // Broadcast tới tất cả frontend để đồng bộ trạng thái
-        io.emit('agent_activity', {
+        io.to('frontend').emit('agent_activity', {
           text: userText,
           reply: result.reply,
           tier: result.tier,
@@ -331,7 +351,7 @@ io.on('connection', (socket) => {
     console.log(`[DEVICE] XE [${vehicleCode}] ĐÃ ONLINE | ID: ${socket.id} | MAC/HW: ${hardwareId || 'N/A'}`);
     
     // Broadcast device status to all web clients
-    io.emit('device_status', { online: true, vehicleCode, hardwareId });
+    io.to('frontend').emit('device_status', { online: true, vehicleCode, hardwareId });
 
     // GĐ 4: Cập nhật trạng thái xe trong database SQL Server
     (async () => {
@@ -370,7 +390,7 @@ io.on('connection', (socket) => {
     // Relay sensor telemetry from ESP32 Device back to all Web Frontends
     socket.on('telemetry_data', (telemetry) => {
       latestTelemetry = telemetry; // Cập nhật bản sao mới nhất cho AI Agent
-      io.emit('telemetry_data', telemetry);
+      io.to('frontend').emit('telemetry_data', telemetry);
     });
 
     socket.on('disconnect', async (reason) => {
@@ -378,7 +398,7 @@ io.on('connection', (socket) => {
         activeDeviceSocket = null;
         console.log(`[DEVICE] XE [${vehicleCode}] ĐÃ NGOẠI TUYẾN (OFFLINE) | Lý do: ${reason}`);
         // Broadcast device offline status to all web clients
-        io.emit('device_status', { online: false, vehicleCode });
+        io.to('frontend').emit('device_status', { online: false, vehicleCode });
 
         // GĐ 4: Cập nhật trạng thái offline trong database SQL Server
         try {

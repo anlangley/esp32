@@ -185,6 +185,40 @@ const TOOLS = [
       required: ['emotion'],
     },
   },
+  {
+    name: 'setCarMode',
+    description: 'Bật/tắt hoặc điều chỉnh các chế độ vận hành và giao diện của xe: follow (chế độ bám theo vật thể bằng siêu âm), demo (chế độ mô phỏng 2D), fpv (chế độ buồng lái toàn màn hình), audio (loa/mic camera), yolo (nhận diện AI YOLOv8), hud (bảng thông số CV Telemetry), speed_limit (giới hạn tốc độ 10-100%), rotation (xoay camera 0/90/180/270 độ).',
+    parameters: {
+      type: 'object',
+      properties: {
+        mode: {
+          type: 'string',
+          enum: ['follow', 'demo', 'fpv', 'audio', 'yolo', 'hud', 'speed_limit', 'rotation'],
+          description: 'Tên chế độ cần điều chỉnh',
+        },
+        enabled: { type: 'boolean', description: 'true = bật, false = tắt (áp dụng cho follow, demo, fpv, audio, yolo, hud)' },
+        value: { type: 'number', description: 'Giá trị số (10-100 cho speed_limit, hoặc 0/90/180/270 cho rotation)' },
+      },
+      required: ['mode'],
+    },
+  },
+  {
+    name: 'setVisionMode',
+    description: 'Bật/tắt hoặc chuyển đổi các thuật toán Xử lý ảnh (Computer Vision Phase 1 & Phase 2): tiền xử lý Gamma/CLAHE (ENABLE_PREPROCESS), khử rung ảnh Lucas-Kanade RANSAC (ENABLE_STABILIZER), lọc khung hình mờ (ENABLE_BLUR_FILTER), chế độ phân ngưỡng vạch đường (LANE_THRESHOLD_MODE: otsu/adaptive/auto), phân đoạn mặt sàn trống (ENABLE_FREESPACE), dòng quang học Farneback (ENABLE_FLOW), chế độ hợp nhất đa nguồn (FUSION_MODE: yolo_only/or/vote), hoặc bật/tắt toàn bộ thuật toán (preset: all_on/all_off).',
+    parameters: {
+      type: 'object',
+      properties: {
+        preset: { type: 'string', enum: ['all_on', 'all_off'], description: 'all_on = bật toàn bộ thuật toán xử lý ảnh để demo, all_off = về mặc định' },
+        ENABLE_PREPROCESS: { type: 'boolean', description: 'Tiền xử lý thích nghi Gamma + CLAHE' },
+        ENABLE_STABILIZER: { type: 'boolean', description: 'Ổn định & khử rung ảnh bằng Optical Flow RANSAC' },
+        ENABLE_BLUR_FILTER: { type: 'boolean', description: 'Lọc bỏ frame mờ nhòe Laplacian' },
+        LANE_THRESHOLD_MODE: { type: 'string', enum: ['otsu', 'adaptive', 'auto'], description: 'Chế độ nhị phân hóa: otsu, adaptive, hoặc auto' },
+        ENABLE_FREESPACE: { type: 'boolean', description: 'Phân đoạn mặt sàn trống bằng Histogram 2D BackProjection' },
+        ENABLE_FLOW: { type: 'boolean', description: 'Dòng quang học dày đặc Farneback phát hiện vật thể lao tới' },
+        FUSION_MODE: { type: 'string', enum: ['yolo_only', 'or', 'vote'], description: 'Chế độ hợp nhất cảm biến: yolo_only, or (đa nguồn), vote (biểu quyết)' },
+      },
+    },
+  },
 ];
 
 /**
@@ -253,6 +287,27 @@ function emitDriveCommand(cmd, context = {}) {
 }
 
 /**
+ * Giữ lệnh lái trong khoảng duration_ms kèm heartbeat 400ms tới ESP32
+ * (tránh ESP32 kích hoạt WEB_FAILSAFE_TIMEOUT_MS = 1500ms khi lệnh giọng nói > 1.5s),
+ * sau đó tự động phanh dừng xe.
+ */
+async function holdDriveCommand(cmd, durationMs, context = {}) {
+  emitDriveCommand(cmd, context);
+  if (durationMs <= 0) return;
+
+  const { deviceSocket } = context;
+  const heartbeat = deviceSocket
+    ? setInterval(() => deviceSocket.emit('drive_command', cmd), 400)
+    : null;
+  try {
+    await sleep(durationMs);
+  } finally {
+    if (heartbeat) clearInterval(heartbeat);
+  }
+  emitDriveCommand({ x: 0, y: 0, speedLimit: cmd.speedLimit }, context);
+}
+
+/**
  * Thực thi Tool trên xe thông qua Socket.IO.
  *
  * @param {string} toolName - Tên tool cần gọi
@@ -270,13 +325,7 @@ export async function executeTool(toolName, params = {}, context = {}) {
       const duration = params.duration_ms || 2000;
       const speedLimit = Math.min(100, Math.max(10, speed));
 
-      emitDriveCommand({ x: 0, y: 1.0, speedLimit }, context);
-
-      // Nếu có duration, tự dừng sau khoảng thời gian
-      if (duration > 0) {
-        await sleep(duration);
-        emitDriveCommand({ x: 0, y: 0, speedLimit }, context);
-      }
+      await holdDriveCommand({ x: 0, y: 1.0, speedLimit }, duration, context);
 
       return { success: true, action: 'moveForward', speed: speedLimit, duration_ms: duration };
     }
@@ -286,12 +335,7 @@ export async function executeTool(toolName, params = {}, context = {}) {
       const duration = params.duration_ms || 2000;
       const speedLimit = Math.min(100, Math.max(10, speed));
 
-      emitDriveCommand({ x: 0, y: -1.0, speedLimit }, context);
-
-      if (duration > 0) {
-        await sleep(duration);
-        emitDriveCommand({ x: 0, y: 0, speedLimit }, context);
-      }
+      await holdDriveCommand({ x: 0, y: -1.0, speedLimit }, duration, context);
 
       return { success: true, action: 'moveBackward', speed: speedLimit, duration_ms: duration };
     }
@@ -301,12 +345,7 @@ export async function executeTool(toolName, params = {}, context = {}) {
       const duration = params.duration_ms || 800;
       const speedLimit = Math.min(100, Math.max(10, speed));
 
-      emitDriveCommand({ x: -1.0, y: 0.3, speedLimit }, context);
-
-      if (duration > 0) {
-        await sleep(duration);
-        emitDriveCommand({ x: 0, y: 0, speedLimit }, context);
-      }
+      await holdDriveCommand({ x: -1.0, y: 0.3, speedLimit }, duration, context);
 
       return { success: true, action: 'turnLeft', speed: speedLimit, duration_ms: duration };
     }
@@ -316,12 +355,7 @@ export async function executeTool(toolName, params = {}, context = {}) {
       const duration = params.duration_ms || 800;
       const speedLimit = Math.min(100, Math.max(10, speed));
 
-      emitDriveCommand({ x: 1.0, y: 0.3, speedLimit }, context);
-
-      if (duration > 0) {
-        await sleep(duration);
-        emitDriveCommand({ x: 0, y: 0, speedLimit }, context);
-      }
+      await holdDriveCommand({ x: 1.0, y: 0.3, speedLimit }, duration, context);
 
       return { success: true, action: 'turnRight', speed: speedLimit, duration_ms: duration };
     }
@@ -331,12 +365,7 @@ export async function executeTool(toolName, params = {}, context = {}) {
       const duration = params.duration_ms || 3500;
       const speedLimit = Math.min(100, Math.max(10, speed));
 
-      emitDriveCommand({ x: 0.85, y: 0.85, speedLimit }, context);
-
-      if (duration > 0) {
-        await sleep(duration);
-        emitDriveCommand({ x: 0, y: 0, speedLimit }, context);
-      }
+      await holdDriveCommand({ x: 0.85, y: 0.85, speedLimit }, duration, context);
 
       return { success: true, action: 'driveCircle', speed: speedLimit, duration_ms: duration };
     }
@@ -368,9 +397,14 @@ export async function executeTool(toolName, params = {}, context = {}) {
       const startTime = Date.now();
       let stoppedReason = 'timeout';
 
-      // 2. Vòng lặp kiểm tra cảm biến liên tục mỗi 100ms
+      // 2. Vòng lặp kiểm tra cảm biến liên tục mỗi 100ms (kèm heartbeat mỗi 400ms giữ xe chạy)
+      let ticks = 0;
       while (Date.now() - startTime < timeout) {
         await sleep(100);
+        ticks++;
+        if (ticks % 4 === 0 && context.deviceSocket) {
+          context.deviceSocket.emit('drive_command', { x: 0, y: 1.0, speedLimit });
+        }
         const currentDist = context.latestTelemetry?.distance;
         if (currentDist !== undefined && currentDist > 0 && currentDist <= stopDistance) {
           stoppedReason = 'obstacle';
@@ -468,6 +502,90 @@ export async function executeTool(toolName, params = {}, context = {}) {
       }
       console.log(`[TOOL] 😊 Đã đổi biểu cảm AI Agent sang: ${emotion}`);
       return { success: true, action: 'changeEmotion', emotion };
+    }
+
+    case 'setCarMode': {
+      const mode = params.mode;
+      const enabled = params.enabled !== undefined ? Boolean(params.enabled) : true;
+      const value = params.value !== undefined ? Number(params.value) : undefined;
+
+      // Nếu là chế độ bám theo vật thể (Follow Mode) -> gửi xuống cả mạch ESP32 thật
+      if (mode === 'follow' && deviceSocket) {
+        deviceSocket.emit('follow_mode', { enabled });
+      }
+
+      // Nếu là xoay camera -> đồng bộ góc xoay sang Python Vision Server (cổng 8000)
+      if (mode === 'rotation' && value !== undefined) {
+        const rot = [0, 90, 180, 270].includes(value) ? value : 90;
+        fetch('http://127.0.0.1:8000/api/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ config: { ROTATION: rot } }),
+        }).catch(() => {});
+      }
+
+      // Đồng bộ trạng thái lên giao diện Web Frontend
+      if (ioSocket) {
+        ioSocket.emit('mode_change', { mode, enabled, value });
+      }
+
+      console.log(`[TOOL] 🎛️ Đã chuyển chế độ [${mode}] -> enabled=${enabled}${value !== undefined ? `, value=${value}` : ''}`);
+      return { success: true, action: 'setCarMode', mode, enabled, value };
+    }
+
+    case 'setVisionMode': {
+      const patch = {};
+      if (params.preset === 'all_on') {
+        Object.assign(patch, {
+          ENABLE_PREPROCESS: true,
+          ENABLE_STABILIZER: true,
+          ENABLE_BLUR_FILTER: true,
+          LANE_THRESHOLD_MODE: 'auto',
+          ENABLE_FREESPACE: true,
+          ENABLE_FLOW: true,
+          FUSION_MODE: 'or',
+        });
+      } else if (params.preset === 'all_off') {
+        Object.assign(patch, {
+          ENABLE_PREPROCESS: false,
+          ENABLE_STABILIZER: false,
+          ENABLE_BLUR_FILTER: true,
+          LANE_THRESHOLD_MODE: 'auto',
+          ENABLE_FREESPACE: false,
+          ENABLE_FLOW: false,
+          FUSION_MODE: 'yolo_only',
+        });
+      }
+
+      const allowedKeys = [
+        'ENABLE_PREPROCESS',
+        'ENABLE_STABILIZER',
+        'ENABLE_BLUR_FILTER',
+        'LANE_THRESHOLD_MODE',
+        'ENABLE_FREESPACE',
+        'ENABLE_FLOW',
+        'FUSION_MODE',
+      ];
+      for (const k of allowedKeys) {
+        if (params[k] !== undefined) {
+          patch[k] = params[k];
+        }
+      }
+
+      // 1. Gửi trực tiếp sang Python Vision Server (port 8000)
+      fetch('http://127.0.0.1:8000/api/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ config: patch }),
+      }).catch(() => {});
+
+      // 2. Phát sự kiện cho Web Frontend cập nhật ngay công tắc trong menu CV DEMO
+      if (ioSocket) {
+        ioSocket.emit('vision_config_change', patch);
+      }
+
+      console.log(`[TOOL] 👁️ Đã cập nhật cấu hình Xử lý ảnh (CV Mode):`, patch);
+      return { success: true, action: 'setVisionMode', config: patch };
     }
 
     default:

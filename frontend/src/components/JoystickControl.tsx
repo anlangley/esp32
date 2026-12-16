@@ -41,11 +41,12 @@ export const JoystickControl = ({
   const [activeKeys, setActiveKeys] = useState<KeyControls>({ w: false, a: false, s: false, d: false });
   const [gamepadName, setGamepadName] = useState<string | null>(null);
 
-  // Keep track of the current values to avoid excessive re-emission
+  // Giá trị hiện tại (chỉ dùng để hiển thị X/Y). Việc lọc trùng lệnh và heartbeat
+  // được xử lý tập trung trong useCarWebSocket.handleCommandChange.
   const currentCommand = useRef<ControlCommand>({ x: 0, y: 0, speedLimit });
 
-  // Continuous Hold Ticker cho các nút bấm W, A, S, D trên giao diện web
-  const holdIntervalRef = useRef<any>(null);
+  // Cờ đang ấn giữ nút W/A/S/D trên màn hình
+  const isHoldingRef = useRef(false);
 
   const updateCommand = useCallback((x: number, y: number) => {
     const clampedX = Math.max(-1, Math.min(1, x));
@@ -65,53 +66,35 @@ export const JoystickControl = ({
       d: roundedX > 0.2,
     });
 
-    if (
-      currentCommand.current.x !== roundedX ||
-      currentCommand.current.y !== roundedY ||
-      currentCommand.current.speedLimit !== speedLimit
-    ) {
-      currentCommand.current = { x: roundedX, y: roundedY, speedLimit };
-      onCommandChange(currentCommand.current);
-    }
+    currentCommand.current = { x: roundedX, y: roundedY, speedLimit };
+    onCommandChange(currentCommand.current);
   }, [speedLimit, onCommandChange]);
 
+  // Ấn giữ nút: gửi lệnh 1 lần, heartbeat 300ms của useCarWebSocket giữ xe chạy đến khi nhả nút
   const startHoldCommand = useCallback((x: number, y: number) => {
-    if (holdIntervalRef.current) {
-      clearInterval(holdIntervalRef.current);
-      holdIntervalRef.current = null;
-    }
-
+    isHoldingRef.current = true;
     updateCommand(x, y);
-
-    // Bắt đầu vòng lặp ticker 50ms khi người dùng ấn giữ nút:
-    // Liên tục gửi lệnh để động cơ xe quay / chạy mượt mà đến khi người dùng nhả nút ra thì mới dừng,
-    // hoàn toàn không cần phải ấn nhấp nhả từng lần!
-    holdIntervalRef.current = setInterval(() => {
-      onCommandChange({ x, y, speedLimit });
-    }, 50);
-  }, [updateCommand, onCommandChange, speedLimit]);
+  }, [updateCommand]);
 
   const stopHoldCommand = useCallback(() => {
-    if (holdIntervalRef.current) {
-      clearInterval(holdIntervalRef.current);
-      holdIntervalRef.current = null;
-    }
+    isHoldingRef.current = false;
     updateCommand(0, 0);
   }, [updateCommand]);
 
   // Lắng nghe mouseup và touchend toàn cục để nếu người dùng rê chuột ra khỏi nút rồi nhả, xe vẫn dừng an toàn
   useEffect(() => {
     const handleGlobalEnd = () => {
-      if (holdIntervalRef.current) {
+      if (isHoldingRef.current) {
         stopHoldCommand();
       }
     };
     window.addEventListener('mouseup', handleGlobalEnd);
     window.addEventListener('touchend', handleGlobalEnd);
+    window.addEventListener('blur', handleGlobalEnd);
     return () => {
-      if (holdIntervalRef.current) clearInterval(holdIntervalRef.current);
       window.removeEventListener('mouseup', handleGlobalEnd);
       window.removeEventListener('touchend', handleGlobalEnd);
+      window.removeEventListener('blur', handleGlobalEnd);
     };
   }, [stopHoldCommand]);
 
@@ -128,77 +111,8 @@ export const JoystickControl = ({
     }
   }, [activeCommand, isDragging]);
 
-  // Keyboard control handlers
-  useEffect(() => {
-    const matchKey = (e: KeyboardEvent, target: 'w' | 'a' | 's' | 'd') => {
-      const k = e.key ? e.key.toLowerCase() : '';
-      const c = e.code || '';
-
-      if (target === 'w') return c === 'KeyW' || c === 'ArrowUp' || k === 'w' || k === 'ư' || k === 'arrowup';
-      if (target === 'a') return c === 'KeyA' || c === 'ArrowLeft' || k === 'a' || k === 'arrowleft';
-      if (target === 's') return c === 'KeyS' || c === 'ArrowDown' || k === 's' || k === 'arrowdown';
-      if (target === 'd') return c === 'KeyD' || c === 'ArrowRight' || k === 'd' || k === 'arrowright';
-      return false;
-    };
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-
-      if (matchKey(e, 'w') || matchKey(e, 'a') || matchKey(e, 's') || matchKey(e, 'd')) {
-        e.preventDefault(); // Chặn trình duyệt tự cuộn trang khi nhấn phím W-A-S-D hoặc Mũi tên
-      }
-
-      setActiveKeys(prev => {
-        let updated = { ...prev };
-        let changed = false;
-
-        if (matchKey(e, 'w') && !updated.w) { updated.w = true; changed = true; }
-        if (matchKey(e, 'a') && !updated.a) { updated.a = true; changed = true; }
-        if (matchKey(e, 's') && !updated.s) { updated.s = true; changed = true; }
-        if (matchKey(e, 'd') && !updated.d) { updated.d = true; changed = true; }
-
-        if (changed) {
-          let x = (updated.d ? 1 : 0) - (updated.a ? 1 : 0);
-          let y = (updated.w ? 1 : 0) - (updated.s ? 1 : 0);
-          updateCommand(x, y);
-        }
-        return changed ? updated : prev;
-      });
-    };
-
-    const handleKeyUp = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-
-      if (matchKey(e, 'w') || matchKey(e, 'a') || matchKey(e, 's') || matchKey(e, 'd')) {
-        e.preventDefault(); // Chặn trình duyệt tự cuộn trang khi nhả phím
-      }
-
-      setActiveKeys(prev => {
-        let updated = { ...prev };
-        let changed = false;
-
-        if (matchKey(e, 'w') && updated.w) { updated.w = false; changed = true; }
-        if (matchKey(e, 'a') && updated.a) { updated.a = false; changed = true; }
-        if (matchKey(e, 's') && updated.s) { updated.s = false; changed = true; }
-        if (matchKey(e, 'd') && updated.d) { updated.d = false; changed = true; }
-
-        if (changed) {
-          let x = (updated.d ? 1 : 0) - (updated.a ? 1 : 0);
-          let y = (updated.w ? 1 : 0) - (updated.s ? 1 : 0);
-          updateCommand(x, y);
-        }
-        return changed ? updated : prev;
-      });
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    window.addEventListener('keyup', handleKeyUp);
-
-    return () => {
-      window.removeEventListener('keydown', handleKeyDown);
-      window.removeEventListener('keyup', handleKeyUp);
-    };
-  }, [updateCommand]);
+  // Bàn phím WASD do hook useKeyboardDrive (cấp App) xử lý duy nhất.
+  // Đèn phím W-A-S-D ở đây tự sáng theo activeCommand (effect phía trên) -> tránh gửi lệnh trùng 2 lần.
 
   // Touch and Mouse dragging logic for visual joystick
   const handleMove = useCallback((clientX: number, clientY: number) => {
@@ -263,41 +177,70 @@ export const JoystickControl = ({
     };
   }, [isDragging, handleMove, updateCommand]);
 
-  // HTML5 Gamepad API loop
+  // HTML5 Gamepad API loop: chỉ chạy khi có tay cầm cắm vào, chỉ gửi lệnh khi giá trị cần gạt thay đổi
+  // (trước đây gọi updateCommand(0,0) mỗi frame -> re-render 60 lần/giây và đè lệnh từ nút bấm/bàn phím)
   useEffect(() => {
-    let animationFrameId: number;
+    let animationFrameId = 0;
+    let lastX = 0;
+    let lastY = 0;
 
     const pollGamepad = () => {
-      const gamepads = navigator.getGamepads();
+      const gamepads = navigator.getGamepads ? navigator.getGamepads() : [];
       const gp = gamepads[0] || gamepads[1] || gamepads[2] || gamepads[3];
 
-      if (gp) {
-        setGamepadName(gp.id);
-        const deadzone = 0.08;
-        let gpX = gp.axes[0];
-        let gpY = -gp.axes[1];
+      if (!gp) {
+        setGamepadName(null);
+        animationFrameId = 0;
+        return; // Dừng vòng lặp, chờ sự kiện gamepadconnected
+      }
 
-        if (Math.abs(gpX) < deadzone && Math.abs(gpY) < deadzone && gp.axes[2] !== undefined) {
-          gpX = gp.axes[2];
-          gpY = -gp.axes[3];
-        }
+      const deadzone = 0.08;
+      let gpX = gp.axes[0];
+      let gpY = -gp.axes[1];
 
-        const xVal = Math.abs(gpX) > deadzone ? gpX : 0;
-        const yVal = Math.abs(gpY) > deadzone ? gpY : 0;
+      if (Math.abs(gpX) < deadzone && Math.abs(gpY) < deadzone && gp.axes[2] !== undefined) {
+        gpX = gp.axes[2];
+        gpY = -gp.axes[3];
+      }
 
+      const xVal = Math.round((Math.abs(gpX) > deadzone ? gpX : 0) * 100) / 100;
+      const yVal = Math.round((Math.abs(gpY) > deadzone ? gpY : 0) * 100) / 100;
+
+      if (xVal !== lastX || yVal !== lastY) {
+        lastX = xVal;
+        lastY = yVal;
         updateCommand(xVal, yVal);
-      } else {
-        if (gamepadName) setGamepadName(null);
       }
       animationFrameId = requestAnimationFrame(pollGamepad);
     };
 
-    pollGamepad();
+    const handleConnected = (e: GamepadEvent) => {
+      setGamepadName(e.gamepad.id);
+      if (!animationFrameId) animationFrameId = requestAnimationFrame(pollGamepad);
+    };
+    const handleDisconnected = () => {
+      if (lastX !== 0 || lastY !== 0) {
+        lastX = 0;
+        lastY = 0;
+        updateCommand(0, 0);
+      }
+    };
+
+    window.addEventListener('gamepadconnected', handleConnected);
+    window.addEventListener('gamepaddisconnected', handleDisconnected);
+    // Tay cầm đã cắm từ trước khi mở trang
+    const existing = navigator.getGamepads ? Array.from(navigator.getGamepads()).find(Boolean) : null;
+    if (existing) {
+      setGamepadName(existing.id);
+      animationFrameId = requestAnimationFrame(pollGamepad);
+    }
 
     return () => {
-      cancelAnimationFrame(animationFrameId);
+      if (animationFrameId) cancelAnimationFrame(animationFrameId);
+      window.removeEventListener('gamepadconnected', handleConnected);
+      window.removeEventListener('gamepaddisconnected', handleDisconnected);
     };
-  }, [gamepadName, updateCommand]);
+  }, [updateCommand]);
 
   // Tính toán độ lệch và phần trăm hiển thị cho các kênh S.BUS
   // Kênh 3 (Throttle): Đẩy lên (ch3 < 1500) là Tiến (dương, translate Y lên trên)

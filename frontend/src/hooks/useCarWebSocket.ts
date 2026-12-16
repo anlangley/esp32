@@ -6,7 +6,7 @@ import { getToken, type Vehicle } from '../services/authService';
 
 const INITIAL_TELEMETRY: TelemetryData = {
   batteryPercentage: 85,
-  batteryVoltage: 11.8,
+  batteryVoltage: 8.1,
   distance: 120.0,
   temperature: 32.5,
   rssi: -62,
@@ -129,16 +129,41 @@ export function useCarWebSocket(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [addLog]);
 
-  // Handle Command Driving updates
-  const handleCommandChange = useCallback((cmd: ControlCommand) => {
-    setCurrentDriveCmd(cmd);
+  // Lệnh lái gần nhất + thời điểm gửi (phục vụ heartbeat chống failsafe ESP32 1.5s)
+  const lastCmdRef = useRef<ControlCommand>({ x: 0, y: 0, speedLimit: 80 });
+  const lastSentAtRef = useRef<number>(0);
+
+  const emitDrive = useCallback((cmd: ControlCommand) => {
     if (socketRef.current && socketRef.current.connected) {
       socketRef.current.emit('drive_command', {
         ...cmd,
         vehicleCode: activeVehicleRef.current?.vehicleCode || 'CAR-A1B2C3',
       });
+      lastSentAtRef.current = Date.now();
     }
   }, []);
+
+  // Handle Command Driving updates
+  const handleCommandChange = useCallback((cmd: ControlCommand) => {
+    const prev = lastCmdRef.current;
+    lastCmdRef.current = cmd;
+    // Chỉ re-render / gửi khi lệnh thực sự thay đổi (heartbeat bên dưới lo việc giữ kết nối)
+    if (prev.x === cmd.x && prev.y === cmd.y && prev.speedLimit === cmd.speedLimit) return;
+    setCurrentDriveCmd(cmd);
+    emitDrive(cmd);
+  }, [emitDrive]);
+
+  // Heartbeat: khi đang giữ lệnh khác 0 (giữ phím / giữ joystick đứng yên), gửi lại mỗi 300ms
+  // để ESP32 không kích hoạt Web Failsafe (1500ms) và dừng xe giữa chừng.
+  useEffect(() => {
+    const id = setInterval(() => {
+      const cmd = lastCmdRef.current;
+      if ((cmd.x !== 0 || cmd.y !== 0) && Date.now() - lastSentAtRef.current >= 280) {
+        emitDrive(cmd);
+      }
+    }, 300);
+    return () => clearInterval(id);
+  }, [emitDrive]);
 
   // Toggle WebSocket connection on/off
   const toggleConnection = useCallback(() => {
