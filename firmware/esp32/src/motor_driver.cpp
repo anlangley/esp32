@@ -187,11 +187,10 @@ bool isAutoReversing() {
 }
 
 void setFollowMode(bool enabled) {
+  // Hàm này được gọi từ Core 0 (callback WebSocket). KHÔNG ghi trực tiếp ra chân động cơ ở đây
+  // để tránh tranh chấp với Task điều khiển trên Core 1. Core 1 sẽ tự ramp về lệnh Web hiện tại
+  // (thường là 0) ở chu kỳ 10ms kế tiếp.
   s_followModeEnabled = enabled;
-  if (!enabled) {
-    // Tắt Follow Mode → dừng xe ngay
-    driveMotorsDirect(0, 0);
-  }
 }
 
 bool isFollowMode() {

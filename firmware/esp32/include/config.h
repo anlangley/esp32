@@ -4,10 +4,32 @@
 #include <Arduino.h>
 #include <WiFi.h>
 
+// ================= ĐỊNH DANH THIẾT BỊ XE IOT (BẢO MẬT PHẦN CỨNG) =================
+#if __has_include("config_secret.h")
+  #include "config_secret.h"
+#endif
+
+// Các giá trị mặc định mẫu khi push lên Git (Không bao giờ ghi đè bí mật thật)
+#ifndef VEHICLE_CODE
+  #define VEHICLE_CODE "YOUR_CAR_CODE"
+#endif
+
+#ifndef VEHICLE_PIN
+  #define VEHICLE_PIN  "YOUR_PIN_CODE"
+#endif
+
+#ifndef SECRET_WIFI_SSID
+  #define SECRET_WIFI_SSID "YOUR_WIFI_SSID"
+#endif
+
+#ifndef SECRET_WIFI_PASS
+  #define SECRET_WIFI_PASS "YOUR_WIFI_PASS"
+#endif
+
 // ================= CẤU HÌNH MẠNG & SERVER =================
-const char* const WIFI_SSID = "FPT Bao An 2.4";
-const char* const WIFI_PASS = "anhquynh1";
-const char* const WS_HOST   = "192.168.1.23"; // IP mặc định dự phòng nếu không tìm thấy UDP
+const char* const WIFI_SSID = SECRET_WIFI_SSID;
+const char* const WIFI_PASS = SECRET_WIFI_PASS;
+const char* const WS_HOST   = "192.168.1.22"; // IP mặc định dự phòng của máy chủ nếu không tìm thấy UDP
 const int         WS_PORT   = 3000;
 const int         UDP_DISCOVERY_PORT = 41234;
 
@@ -24,7 +46,15 @@ const IPAddress SECONDARY_DNS(8, 8, 4, 4);
 // Công tắc tính năng cảm biến
 #define ENABLE_ULTRASONIC              true
 #define ENABLE_ULTRASONIC_AUTO_REVERSE true
-#define ENABLE_BATTERY_MONITOR         false
+#define ENABLE_BATTERY_MONITOR         true
+
+// Cấu hình Pin LiPo 2S (2 cell nối tiếp: Đầy 100% = 8.4V, Định danh = 7.4V, Cạn an toàn 0% = 6.4V)
+// Hệ số cầu phân áp module 0-25V: R1=30k, R2=7.5k -> hệ số nhân = (30 + 7.5) / 7.5 = 5.0
+// (Có thể tinh chỉnh BATTERY_CALIBRATION_FACTOR nếu đồng hồ VOM lệch nhẹ do sai số điện trở module)
+const float BATTERY_2S_MAX_VOLT        = 8.40f;
+const float BATTERY_2S_MIN_VOLT        = 6.40f;
+const float BATTERY_DIVIDER_RATIO      = 5.00f;
+const float BATTERY_CALIBRATION_FACTOR = 1.00f;
 
 // Cấu hình tự động lùi tránh vật cản (Ultrasonic Auto-Reverse Avoidance)
 const float ULTRASONIC_ALARM_DIST_CM      = 7.0f;    // Ngưỡng báo động lùi khẩn cấp (7cm)
@@ -98,6 +128,9 @@ struct TelemetryData {
   int rssi;
   int speed;
   int latency;
+  bool isRcMode;
+  int rcThrottle;
+  int rcSteer;
 };
 
 #endif // CONFIG_H

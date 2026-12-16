@@ -3,19 +3,16 @@ import type { ControlCommand } from '../types/control';
 
 /**
  * Hook xử lý điều khiển xe bằng bàn phím (WASD + Arrow + Unikey).
- * Bao gồm 50ms continuous drive ticker khi giữ phím.
- * Tách từ App.tsx dòng 96-165.
+ * Chỉ gửi lệnh khi trạng thái phím thay đổi; việc giữ kết nối khi ấn giữ phím
+ * do heartbeat trong useCarWebSocket đảm nhiệm (300ms), tránh spam 20 lệnh/giây.
  */
 export function useKeyboardDrive(
   handleCommandChange: (cmd: ControlCommand) => void,
   speedLimit: number
 ) {
-  // Global Keyboard Driving Controller (WASD & Arrow Keys with Unikey support & Continuous Hold Ticker)
   const pressedKeysRef = useRef({ w: false, a: false, s: false, d: false });
 
   useEffect(() => {
-    let driveIntervalId: any = null;
-
     const getDirectionFromEvent = (e: KeyboardEvent): 'w' | 'a' | 's' | 'd' | null => {
       const k = e.key ? e.key.toLowerCase() : '';
       const c = e.code || '';
@@ -34,73 +31,49 @@ export function useKeyboardDrive(
       handleCommandChange({ x, y, speedLimit });
     };
 
-    const isNavigationKey = (e: KeyboardEvent) => {
-      const k = e.key ? e.key.toLowerCase() : '';
-      const c = e.code || '';
-      return (
-        ['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' ', 'space', 'pageup', 'pagedown'].includes(k) ||
-        ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(c) ||
-        ['w', 'a', 's', 'd', 'ư'].includes(k)
-      );
-    };
+    const isTyping = (e: KeyboardEvent) =>
+      e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-
-      if (isNavigationKey(e)) {
-        e.preventDefault();
-        if (document.activeElement instanceof HTMLElement) {
-          document.activeElement.blur();
-        }
-      }
-
+      if (isTyping(e)) return;
       const dir = getDirectionFromEvent(e);
-      if (dir) {
-        if (!pressedKeysRef.current[dir]) {
-          pressedKeysRef.current[dir] = true;
-          sendCurrentDriveCommand();
-        }
-
-        // Start 50ms continuous drive ticker loop while holding down keys
-        if (!driveIntervalId) {
-          driveIntervalId = setInterval(sendCurrentDriveCommand, 50);
-        }
+      if (!dir) return;
+      e.preventDefault();
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+      if (!pressedKeysRef.current[dir]) {
+        pressedKeysRef.current[dir] = true;
+        sendCurrentDriveCommand();
       }
     };
 
     const handleKeyUp = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-
-      if (isNavigationKey(e)) {
-        e.preventDefault();
-      }
-
+      if (isTyping(e)) return;
       const dir = getDirectionFromEvent(e);
-      if (dir) {
-        pressedKeysRef.current[dir] = false;
-        const keys = pressedKeysRef.current;
+      if (!dir) return;
+      e.preventDefault();
+      pressedKeysRef.current[dir] = false;
+      sendCurrentDriveCommand();
+    };
 
-        if (!keys.w && !keys.a && !keys.s && !keys.d) {
-          if (driveIntervalId) {
-            clearInterval(driveIntervalId);
-            driveIntervalId = null;
-          }
-          handleCommandChange({ x: 0, y: 0, speedLimit });
-        } else {
-          sendCurrentDriveCommand();
-        }
+    // Mất focus cửa sổ (Alt+Tab) khi đang giữ phím -> keyup không bao giờ tới -> phải tự dừng xe
+    const handleBlur = () => {
+      const keys = pressedKeysRef.current;
+      if (keys.w || keys.a || keys.s || keys.d) {
+        pressedKeysRef.current = { w: false, a: false, s: false, d: false };
+        handleCommandChange({ x: 0, y: 0, speedLimit });
       }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('keyup', handleKeyUp);
+    window.addEventListener('blur', handleBlur);
 
     return () => {
-      if (driveIntervalId) clearInterval(driveIntervalId);
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
+      window.removeEventListener('blur', handleBlur);
     };
-    // handleCommandChange is stable (useCallback with []) so not needed in deps
+    // handleCommandChange is stable (useCallback) so not needed in deps
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [speedLimit]);
 }

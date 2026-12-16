@@ -4,28 +4,58 @@ import { DesktopDashboardView } from './views/DesktopDashboardView';
 import { useSystemLogs } from './hooks/useSystemLogs';
 import { useCarWebSocket } from './hooks/useCarWebSocket';
 import { useKeyboardDrive } from './hooks/useKeyboardDrive';
-import { useMouseSteering } from './hooks/useMouseSteering';
 import { useFpvJoystick } from './hooks/useFpvJoystick';
 import { useCameraPing } from './hooks/useCameraPing';
 import { useAudioStream } from './hooks/useAudioStream';
 import { useFullscreen } from './hooks/useFullscreen';
 import { useVoiceAgent } from './hooks/useVoiceAgent';
+import { AuthProvider, useAuth } from './contexts/AuthContext';
+import { ProtectedRoute } from './components/ProtectedRoute';
 import type { CameraConfig, TelemetryData } from './types/control';
 
+const CAMERA_CONFIG_STORAGE_KEY = 'iot_car_camera_config_v1';
+
 const DEFAULT_CAMERA_CONFIG: CameraConfig = {
-  ip: typeof window !== 'undefined' ? window.location.hostname : '192.168.1.15',
+  ip: '192.168.1.15',
   port: '8080',
   path: '/video',
   type: 'mjpeg',
-  audioPath: '/audio.aac',
+  audioPath: '/audio.wav',
 };
 
-export default function App() {
+function loadInitialCameraConfig(): CameraConfig {
+  try {
+    const raw = typeof window !== 'undefined' ? localStorage.getItem(CAMERA_CONFIG_STORAGE_KEY) : null;
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed.ip === 'string' && parsed.ip.trim()) {
+        return {
+          ...DEFAULT_CAMERA_CONFIG,
+          ...parsed,
+          // Tự động chuyển mặc định cũ /audio.aac sang /audio.wav ổn định hơn trên Chrome/Edge
+          audioPath: parsed.audioPath || '/audio.wav',
+        };
+      }
+    }
+  } catch {}
+  return DEFAULT_CAMERA_CONFIG;
+}
+
+function CarDashboard() {
+  const { activeVehicle } = useAuth();
+
   // ==================== APP-LEVEL STATE ====================
-  const [cameraConfig, setCameraConfig] = useState<CameraConfig>(DEFAULT_CAMERA_CONFIG);
+  const [cameraConfig, setCameraConfig] = useState<CameraConfig>(loadInitialCameraConfig);
   const [speedLimit, setSpeedLimit] = useState(80);
-  const [isDemoMode, setIsDemoMode] = useState(false);
+  const [isDemoMode, setIsDemoMode] = useState(() => activeVehicle?.vehicleCode === 'CAR-A1B2C3');
   const [isQrModalOpen, setIsQrModalOpen] = useState(false);
+
+  // Tự động đồng bộ isDemoMode khi activeVehicle thay đổi
+  useEffect(() => {
+    if (activeVehicle) {
+      setIsDemoMode(activeVehicle.vehicleCode.toUpperCase() === 'CAR-A1B2C3');
+    }
+  }, [activeVehicle]);
 
   // FPV Fullscreen Cockpit Mode state (Auto-active on mobile or when user clicks button on PC)
   const [isFpvMode, setIsFpvMode] = useState(() => {
@@ -37,9 +67,8 @@ export default function App() {
 
   // ==================== CUSTOM HOOKS ====================
   const { logs, addLog, clearLogs, terminalEndRef } = useSystemLogs();
-  const { isOnline, telemetry, setTelemetry, currentDriveCmd, handleCommandChange, toggleConnection, isFollowMode, toggleFollowMode, socketRef } = useCarWebSocket(addLog);
+  const { isOnline, telemetry, setTelemetry, currentDriveCmd, handleCommandChange, toggleConnection, isFollowMode, toggleFollowMode, socketRef } = useCarWebSocket(addLog, activeVehicle);
   useKeyboardDrive(handleCommandChange, speedLimit);
-  const { isMouseSteerActive, setIsMouseSteerActive } = useMouseSteering(handleCommandChange, speedLimit);
   const { isDragging, joystickCoords, joystickRef, handleJoystickStart } = useFpvJoystick(handleCommandChange, speedLimit);
   const { realFps, realCameraRssi } = useCameraPing(cameraConfig, isDemoMode, setTelemetry);
   const { audioState, audioRef, toggleAudio } = useAudioStream(cameraConfig);
@@ -79,13 +108,13 @@ export default function App() {
     return () => window.removeEventListener('keydown', blockKeyboardScroll, { capture: true });
   }, []);
 
-  // ==================== WRAPPER CALLBACKS ====================
-  const handleMouseDrive = useCallback((cmd: { x: number; y: number }) => {
-    handleCommandChange({ x: cmd.x, y: cmd.y, speedLimit });
-  }, [handleCommandChange, speedLimit]);
+
 
   const handleCameraConfigChange = useCallback((newConfig: CameraConfig) => {
     setCameraConfig(newConfig);
+    try {
+      localStorage.setItem(CAMERA_CONFIG_STORAGE_KEY, JSON.stringify(newConfig));
+    } catch {}
     addLog(`Cập nhật cấu hình camera: http://${newConfig.ip}:${newConfig.port}${newConfig.path}`, 'success');
   }, [addLog]);
 
@@ -101,6 +130,52 @@ export default function App() {
     if (!isDemoMode || isOnline) return; // Never overwrite real ESP32 telemetry with demo data
     setTelemetry(prev => ({ ...prev, ...partial }));
   }, [isDemoMode, isOnline, setTelemetry]);
+
+  // Đồng bộ các lệnh bật/tắt chế độ từ AI Agent (Voice / Chat)
+  useEffect(() => {
+    const socket = socketRef.current;
+    if (!socket) return;
+
+    const handleModeChange = (data: { mode: string; enabled?: boolean; value?: number }) => {
+      const { mode, enabled = true, value } = data;
+      switch (mode) {
+        case 'follow':
+          toggleFollowMode(enabled);
+          break;
+        case 'demo':
+          setIsDemoMode(enabled);
+          addLog(`🎮 [AI Agent] Đã ${enabled ? 'BẬT' : 'TẮT'} chế độ Demo 2D.`, 'info');
+          break;
+        case 'fpv':
+          setIsFpvMode(enabled);
+          addLog(`🖥️ [AI Agent] Đã chuyển sang giao diện ${enabled ? 'FPV Cockpit' : 'Desktop'}.`, 'info');
+          break;
+        case 'speed_limit':
+          if (typeof value === 'number') {
+            setSpeedLimit(Math.min(100, Math.max(10, value)));
+            addLog(`⚡ [AI Agent] Đã đặt giới hạn tốc độ: ${value}%`, 'info');
+          }
+          break;
+        case 'audio':
+        case 'yolo':
+        case 'hud':
+        case 'rotation':
+          window.dispatchEvent(new CustomEvent('ai-car-mode', { detail: data }));
+          break;
+      }
+    };
+
+    const handleVisionConfigChange = (patch: Record<string, unknown>) => {
+      window.dispatchEvent(new CustomEvent('ai-vision-config', { detail: patch }));
+    };
+
+    socket.on('mode_change', handleModeChange);
+    socket.on('vision_config_change', handleVisionConfigChange);
+    return () => {
+      socket.off('mode_change', handleModeChange);
+      socket.off('vision_config_change', handleVisionConfigChange);
+    };
+  }, [socketRef, toggleFollowMode, addLog]);
 
   // ==================== RENDER ====================
 
@@ -121,8 +196,6 @@ export default function App() {
         realFps={realFps}
         isDemoMode={isDemoMode}
         setIsDemoMode={setIsDemoMode}
-        isMouseSteerActive={isMouseSteerActive}
-        setIsMouseSteerActive={setIsMouseSteerActive}
         audioState={audioState}
         audioRef={audioRef}
         toggleAudio={toggleAudio}
@@ -154,7 +227,6 @@ export default function App() {
       terminalEndRef={terminalEndRef}
       addLog={addLog}
       handleCommandChange={handleCommandChange}
-      handleMouseDrive={handleMouseDrive}
       handleCameraConfigChange={handleCameraConfigChange}
       handleCameraStatsChange={handleCameraStatsChange}
       handleDemoTelemetryUpdate={handleDemoTelemetryUpdate}
@@ -170,5 +242,15 @@ export default function App() {
       toggleFollowMode={toggleFollowMode}
       socketRef={socketRef}
     />
+  );
+}
+
+export default function App() {
+  return (
+    <AuthProvider>
+      <ProtectedRoute>
+        <CarDashboard />
+      </ProtectedRoute>
+    </AuthProvider>
   );
 }

@@ -21,25 +21,36 @@ export function useCameraPing(
     const measurePing = () => {
       const img = new Image();
       const startTime = Date.now();
+      let settled = false;
 
-      const handleRes = () => {
-        if (!isMounted) return;
-        const latency = Date.now() - startTime;
-        let calculatedRssi = -60;
-        let estimatedFps = 30;
-
-        if (latency > 400) { calculatedRssi = -88; estimatedFps = 12; }
-        else if (latency > 150) { calculatedRssi = -72; estimatedFps = 20; }
-        else if (latency > 80) { calculatedRssi = -62; estimatedFps = 24; }
-        else { calculatedRssi = -48; estimatedFps = 30; }
-
-        setRealCameraRssi(calculatedRssi);
-        setRealFps(estimatedFps);
-        setTelemetry(prev => ({ ...prev, cameraRssi: calculatedRssi, cameraFps: estimatedFps }));
+      const report = (rssi: number, fps: number) => {
+        if (!isMounted || settled) return;
+        settled = true;
+        clearTimeout(timeoutId);
+        setRealCameraRssi(rssi);
+        setRealFps(fps);
+        setTelemetry(prev =>
+          prev.cameraRssi === rssi && prev.cameraFps === fps ? prev : { ...prev, cameraRssi: rssi, cameraFps: fps }
+        );
       };
 
-      img.onload = handleRes;
-      img.onerror = handleRes;
+      // Camera không phản hồi trong 2.5s -> coi như OFFLINE
+      const timeoutId = setTimeout(() => {
+        img.src = '';
+        report(-100, 0);
+      }, 2500);
+
+      const handleLoad = () => {
+        const latency = Date.now() - startTime;
+        if (latency > 400) report(-88, 12);
+        else if (latency > 150) report(-72, 20);
+        else if (latency > 80) report(-62, 24);
+        else report(-48, 30);
+      };
+
+      img.onload = handleLoad;
+      // Lỗi tải ảnh = camera tắt / sai IP -> OFFLINE (trước đây bị tính nhầm là sóng "Tuyệt vời")
+      img.onerror = () => report(-100, 0);
       img.src = `http://${cameraConfig.ip}:${cameraConfig.port}/shot.jpg?t=${Date.now()}`;
     };
 

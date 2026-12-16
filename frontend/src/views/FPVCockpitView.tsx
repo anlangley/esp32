@@ -32,8 +32,6 @@ interface FPVCockpitViewProps {
   realFps: number;
   isDemoMode: boolean;
   setIsDemoMode: (mode: boolean) => void;
-  isMouseSteerActive: boolean;
-  setIsMouseSteerActive: React.Dispatch<React.SetStateAction<boolean>>;
   audioState: 'off' | 'connecting' | 'playing' | 'error';
   audioRef: React.RefObject<HTMLAudioElement | null>;
   toggleAudio: () => void;
@@ -87,15 +85,23 @@ export const FPVCockpitView = ({
   const isCriticalDistance = isOnlineOrDemo && dist <= 20;
   const isWarningDistance = isOnlineOrDemo && dist > 20 && dist <= 40;
 
-  // Sound alert Effect cho Mobile khi vật cản < 20cm
+  // Sound alert Effect cho Mobile khi vật cản < 20cm (dùng chung 1 AudioContext để tránh vượt giới hạn 6 context của trình duyệt)
   useEffect(() => {
     if (!isCriticalDistance) return;
 
+    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+    if (!AudioCtx) return;
+    let ctx: AudioContext | null = null;
+    try {
+      ctx = new AudioCtx();
+    } catch {
+      return;
+    }
+
     const playBeep = () => {
       try {
-        const AudioContext = window.AudioContext || (window as any).webkitAudioContext;
-        if (!AudioContext) return;
-        const ctx = new AudioContext();
+        if (!ctx || ctx.state === 'closed') return;
+        if (ctx.state === 'suspended') ctx.resume().catch(() => {});
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
         osc.type = 'sawtooth';
@@ -106,14 +112,19 @@ export const FPVCockpitView = ({
         gain.connect(ctx.destination);
         osc.start();
         osc.stop(ctx.currentTime + 0.15);
-      } catch (e) {
+      } catch {
         // Suppress audio policy issues
       }
     };
 
     playBeep();
     const interval = setInterval(playBeep, 350);
-    return () => clearInterval(interval);
+    return () => {
+      clearInterval(interval);
+      if (ctx && ctx.state !== 'closed') {
+        ctx.close().catch(() => {});
+      }
+    };
   }, [isCriticalDistance]);
 
   return (
@@ -218,8 +229,8 @@ export const FPVCockpitView = ({
       {/* 4. LAYER 3: FLOATING AI MICROPHONE & RESPONSE TOAST */}
       <AiFloatingMic voiceAgent={voiceAgent} />
 
-      {/* 5. AUDIO ELEMENT FOR IP CAMERA LIVE AUDIO */}
-      <audio ref={audioRef} className="hidden" playsInline preload="none" crossOrigin="anonymous" />
+      {/* 5. AUDIO ELEMENT FOR IP CAMERA LIVE AUDIO (không gắn crossOrigin để tránh lỗi CORS chặn stream từ IP Webcam) */}
+      <audio ref={audioRef} className="hidden" playsInline preload="none" />
 
       {/* 6. MODALS */}
       <CameraSettingsModal
